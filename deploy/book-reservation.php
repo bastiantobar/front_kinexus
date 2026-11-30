@@ -47,10 +47,11 @@ if (!preg_match('/^\d{2}:\d{2}$/', $time)) {
     exit;
 }
 
-// Correo que recibe los avisos y desde el que salen las confirmaciones.
-// Sigue siendo el de Felipe mientras no exista la casilla contacto@ en el hosting.
-// Para cambiarlo: crear contacto@ki-nexus.cl en cPanel y reemplazarlo aquí.
-$notifyEmail = 'felipe.reyes@ki-nexus.cl';
+// Los correos salen desde la casilla de Felipe (cPanel), que organiza el evento.
+// El aviso interno y la invitación llegan a contacto@ (Google Workspace): al ser
+// distinta del organizador, Google Calendar le muestra Aceptar / Rechazar.
+$senderEmail = 'felipe.reyes@ki-nexus.cl';
+$notifyEmail = 'contacto@ki-nexus.cl';
 
 // Versiones seguras para insertar en el HTML de los correos
 $h = fn(string $v): string => htmlspecialchars($v, ENT_QUOTES, 'UTF-8');
@@ -66,7 +67,7 @@ $fullAddressH = $h($fullAddress);
 // ── Format date/time for display (Chilean locale) ─────────────────────────
 $dateObj = new DateTime($date . ' ' . $time, new DateTimeZone('America/Santiago'));
 $endObj  = clone $dateObj;
-$endObj->modify('+30 minutes');
+$endObj->modify('+60 minutes');
 
 $monthNames = [1=>'enero',2=>'febrero',3=>'marzo',4=>'abril',5=>'mayo',6=>'junio',
                7=>'julio',8=>'agosto',9=>'septiembre',10=>'octubre',11=>'noviembre',12=>'diciembre'];
@@ -77,15 +78,6 @@ $displayDate = $dayNames[(int)$dateObj->format('w')] . ', '
              . $monthNames[(int)$dateObj->format('n')] . ' de '
              . $dateObj->format('Y');
 $displayTime = $time . ' – ' . $endObj->format('H:i') . ' hrs (Chile)';
-
-// ── Google Calendar event creation URL (para el correo interno) ──────────
-$calendarDetails = "Atención a domicilio\nPaciente: $name\nTeléfono: $phone\nCorreo: $email\nDirección: $fullAddress\nMotivo: $description";
-$calendarUrl = 'https://calendar.google.com/calendar/render?action=TEMPLATE'
-    . '&text=' . rawurlencode("Atención a domicilio Ki-Nexus — $name")
-    . '&dates=' . $dateObj->format('Ymd\THis') . '/' . $endObj->format('Ymd\THis')
-    . '&details=' . rawurlencode($calendarDetails)
-    . '&location=' . rawurlencode($fullAddress)
-    . '&add=' . rawurlencode($email);
 
 // ── Build ICS calendar invite ──────────────────────────────────────────────
 // Escapa texto para ICS (comas, punto y coma y saltos de línea)
@@ -105,15 +97,17 @@ $icsContent .= "PRODID:-//Ki-Nexus//Booking//ES\r\n";
 $icsContent .= "METHOD:REQUEST\r\n";
 $icsContent .= "BEGIN:VEVENT\r\n";
 $icsContent .= "UID:$uid\r\n";
+$icsContent .= "SEQUENCE:0\r\n";
+$icsContent .= "STATUS:CONFIRMED\r\n";
 $icsContent .= "DTSTAMP:$dtStamp\r\n";
 $icsContent .= "DTSTART;TZID=America/Santiago:$dtStart\r\n";
 $icsContent .= "DTEND;TZID=America/Santiago:$dtEnd\r\n";
 $icsContent .= "SUMMARY:Atención a domicilio Ki-Nexus — " . $ics($name) . "\r\n";
 $icsContent .= "DESCRIPTION:$icsDesc\r\n";
 $icsContent .= "LOCATION:" . $ics($fullAddress) . "\r\n";
-$icsContent .= "ORGANIZER;CN=Ki-Nexus:mailto:$notifyEmail\r\n";
-$icsContent .= "ATTENDEE;CN=\"" . str_replace(['"', "\r", "\n"], '', $name) . "\";ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:$email\r\n";
-$icsContent .= "ATTENDEE;CN=Ki-Nexus;ROLE=REQ-PARTICIPANT;RSVP=TRUE:mailto:$notifyEmail\r\n";
+$icsContent .= "ORGANIZER;CN=Ki-Nexus:mailto:$senderEmail\r\n";
+$icsContent .= "ATTENDEE;CN=\"" . str_replace(['"', "\r", "\n"], '', $name) . "\";ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$email\r\n";
+$icsContent .= "ATTENDEE;CN=Ki-Nexus;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:$notifyEmail\r\n";
 $icsContent .= "BEGIN:VALARM\r\n";
 $icsContent .= "TRIGGER:-PT30M\r\n";
 $icsContent .= "ACTION:DISPLAY\r\n";
@@ -160,6 +154,12 @@ function sendReservationMail(
     $body .= "Content-Type: text/html; charset=UTF-8\r\n";
     $body .= "Content-Transfer-Encoding: quoted-printable\r\n\r\n";
     $body .= quoted_printable_encode($htmlBody) . "\r\n";
+
+    // Invitación en línea: es lo que hace que Gmail/Google Calendar muestren Aceptar / Rechazar.
+    $body .= "--{$altBoundary}\r\n";
+    $body .= "Content-Type: text/calendar; charset=UTF-8; method=REQUEST\r\n";
+    $body .= "Content-Transfer-Encoding: base64\r\n\r\n";
+    $body .= chunk_split($icsBase64) . "\r\n";
 
     $body .= "--{$altBoundary}--\r\n";
 
@@ -220,13 +220,7 @@ $internalHtml = <<<HTML
                 <tr><td style="padding:7px 0;color:#555;font-size:15px;border-bottom:1px solid #f0f0f0;"><strong>Fecha:</strong> {$displayDate}</td></tr>
                 <tr><td style="padding:7px 0;color:#555;font-size:15px;"><strong>Hora:</strong> {$displayTime}</td></tr>
               </table>
-              <div style="margin-top:24px;text-align:center;">
-                <a href="{$calendarUrl}"
-                   style="display:inline-block;background:#7fc742;color:#ffffff;text-decoration:none;font-size:15px;font-weight:700;padding:14px 28px;border-radius:8px;letter-spacing:.5px;">
-                  📅 Crear evento en Google Calendar
-                </a>
-                <p style="margin:12px 0 0;color:#666;font-size:12px;line-height:1.5;">Responde este correo para escribirle directamente al paciente.</p>
-              </div>
+              <p style="margin:24px 0 0;color:#666;font-size:13px;line-height:1.5;text-align:center;">📅 Acepta la invitación de este correo para agregar la atención a Google Calendar.<br>Responde este correo para escribirle directamente al paciente.</p>
             </td>
           </tr>
           <tr>
@@ -252,7 +246,7 @@ $internalText .= "Dirección: $address\n";
 $internalText .= "Motivo:    $description\n";
 $internalText .= "Fecha:     $displayDate\n";
 $internalText .= "Hora:      $displayTime\n\n";
-$internalText .= "Crear evento en Google Calendar: $calendarUrl\n";
+$internalText .= "Acepta la invitación de este correo para agregar la atención a tu calendario.\n";
 
 // ══════════════════════════════════════════════════════════════════════════════
 // EMAIL 2 — Confirmación al paciente
@@ -296,7 +290,7 @@ $clientHtml = <<<HTML
                 </p>
               </div>
               <p style="margin:0;color:#888;font-size:13px;line-height:1.6;">
-                Adjuntamos una invitación de calendario (.ics) para que guardes la hora en Google Calendar, Outlook o Apple Calendar. Si tienes alguna consulta, escríbenos a <a href="mailto:contacto@ki-nexus.cl" style="color:#7fc742;">contacto@ki-nexus.cl</a>.
+                Este correo incluye una invitación de calendario: acéptala para guardar la hora en Google Calendar, Outlook o Apple Calendar. Si tienes alguna consulta, escríbenos a <a href="mailto:contacto@ki-nexus.cl" style="color:#7fc742;">contacto@ki-nexus.cl</a>.
               </p>
             </td>
           </tr>
@@ -325,7 +319,7 @@ $clientText .= "Fecha:     $displayDate\n";
 $clientText .= "Hora:      $displayTime\n";
 $clientText .= "Dirección: $fullAddress\n";
 $clientText .= "Motivo:    $description\n\n";
-$clientText .= "Te contactaremos para confirmar la visita. Se adjunta una invitación de calendario (.ics).\n\n";
+$clientText .= "Te contactaremos para confirmar la visita. Acepta la invitación de calendario incluida en este correo.\n\n";
 $clientText .= "--\n";
 $clientText .= "Felipe Reyes Montecinos | Fundador\n";
 $clientText .= "Ki-Nexus · Movimiento que nos une\n";
@@ -350,7 +344,6 @@ if ($isLocal) {
     $entry = '[' . date('c') . '] ' . json_encode([
         'name' => $name, 'email' => $email, 'phone' => $phone, 'region' => $region, 'city' => $city,
         'address' => $address, 'description' => $description, 'date' => $date, 'time' => $time,
-        'calendarUrl' => $calendarUrl,
     ]) . "\n";
     @file_put_contents(__DIR__ . '/reservations.log', $entry, FILE_APPEND);
     echo json_encode(['success' => true, 'message' => 'Modo desarrollo: reserva registrada en reservations.log']);
@@ -360,7 +353,7 @@ if ($isLocal) {
 // ── Send both emails ──────────────────────────────────────────────────────
 // Aviso interno: al responder, la respuesta va directo al paciente.
 $sentInternal = sendReservationMail(
-    $notifyEmail, $notifyEmail, $email,
+    $notifyEmail, $senderEmail, $email,
     'Nueva reserva a domicilio: ' . $name . ' | Ki-Nexus',
     $internalHtml, $internalText,
     $icsBase64, $icsFilename
@@ -368,7 +361,7 @@ $sentInternal = sendReservationMail(
 
 // Confirmación al paciente: al responder, llega al correo de avisos.
 $sentClient = sendReservationMail(
-    $email, $notifyEmail, $notifyEmail,
+    $email, $senderEmail, $notifyEmail,
     'Confirmación de atención a domicilio - Ki-Nexus',
     $clientHtml, $clientText,
     $icsBase64, $icsFilename,
